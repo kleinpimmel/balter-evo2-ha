@@ -24,6 +24,7 @@ import secrets
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from typing import NoReturn
 from xml.sax.saxutils import escape as _xml_escape
 
 import aiohttp
@@ -34,6 +35,7 @@ from .const import (
     BASE_PATH,
     CLIENT_TYPE,
     CLIENT_VERSION,
+    CLOUD_CERT_FINGERPRINT,
     CREDENTIAL_MAX_AGE,
     CREDENTIAL_REFRESH_WAIT,
     CREDENTIAL_STALE_AGE,
@@ -42,6 +44,7 @@ from .const import (
     HOST,
     IP_REGION_ID,
     ISSUE_URL,
+    LOGIN_RETRY_AFTER,
     OEM_ID,
     REQUEST_TIMEOUT,
     USER_AGENT,
@@ -118,6 +121,10 @@ class BalterEvo2ApiError(Exception):
     """Generic error raised when a Quvii cloud request fails."""
 
 
+class BalterEvo2CertificateError(BalterEvo2ApiError):
+    """Raised when the cloud presents a certificate other than the pinned one."""
+
+
 class BalterEvo2AuthError(BalterEvo2ApiError):
     """Raised when the account credentials are rejected."""
 
@@ -132,7 +139,6 @@ class BalterEvo2CloudClient:
         password: str,
         client_id: str | None = None,
         base_url: str | None = None,
-        ssl: bool = False,
     ) -> None:
         """Initialise the cloud client for one account."""
         self._session = session
@@ -146,9 +152,14 @@ class BalterEvo2CloudClient:
         self._base = URL(base_url or f"https://{HOST}{BASE_PATH}")
         self._base_pinned = base_url is not None
         self._discovered = False
-        # Certificate verification is off by default, exactly as in the proven
-        # upstream client (the backend is reached by IP-style virtual hosts).
-        self._ssl = ssl
+        # The vendor cloud has a private-CA certificate without a hostname, so
+        # every request pins that exact leaf (see CLOUD_CERT_FINGERPRINT).
+        self._ssl = aiohttp.Fingerprint(CLOUD_CERT_FINGERPRINT)
+        self._cert_error_logged = False
+        # A refused login is not repeated before ``login_retry_after`` seconds:
+        # (monotonic time of the refusal, its message).
+        self.login_retry_after = LOGIN_RETRY_AFTER
+        self._login_refused: tuple[float, str] | None = None
         self._jsessionid: str | None = None
         self._server_session: str | None = None
         # duid -> (fetched_at, {dynamic_password, data_encode_key, out_auth_code})
@@ -237,11 +248,26 @@ class BalterEvo2CloudClient:
         self._discovered = False
         await self.login()
 
+    def _certificate_changed(self, err: aiohttp.ServerFingerprintMismatch) -> NoReturn:
+        """Log a certificate mismatch once per client, raise a connection error."""
+        if not self._cert_error_logged:
+            self._cert_error_logged = True
+            _LOGGER.error(
+                "The vendor cloud presented a different TLS certificate than the "
+                "pinned one (host %s): the vendor certificate changed, so the "
+                "integration refuses to talk to it. Please report this at %s",
+                err.host,
+                ISSUE_URL,
+            )
+        raise BalterEvo2CertificateError(
+            f"Cloud certificate does not match the pinned one ({err.host})"
+        ) from err
+
     def _forget_session_cookie(self) -> None:
         """Drop the session cookie -- ours AND the copy aiohttp keeps.
 
-        Home Assistant's shared client session has a cookie jar of its own and
-        replays it on every request. Forgetting only our copy is not enough: the
+        The entry's own client session keeps a cookie jar and replays it on every
+        request. Forgetting only our copy is not enough: the
         expired jsessionid would still be sent, the server would consider the
         session present and answer without a ``Set-Cookie`` -- the bootstrap then
         failed with "Could not obtain an anonymous session cookie" and the
@@ -297,6 +323,8 @@ class BalterEvo2CloudClient:
                     self._remember_cookie(resp)
                     text = await resp.text()
                     status = resp.status
+            except aiohttp.ServerFingerprintMismatch as err:
+                self._certificate_changed(err)
             except (aiohttp.ClientError, TimeoutError) as err:
                 raise BalterEvo2ApiError(f"{context}: {err}") from err
 
@@ -355,6 +383,8 @@ class BalterEvo2CloudClient:
                     self._discovered = True
                     _LOGGER.debug("Resolved userapp endpoint: %s", self._base)
                 break
+        except aiohttp.ServerFingerprintMismatch as err:
+            self._certificate_changed(err)
         except (aiohttp.ClientError, BalterEvo2ApiError, TimeoutError) as err:
             _LOGGER.debug(
                 "Userapp discovery failed, using fallback %s: %s", self._base, err
@@ -374,6 +404,8 @@ class BalterEvo2CloudClient:
             ) as resp:
                 self._remember_cookie(resp)
                 await resp.read()
+        except aiohttp.ServerFingerprintMismatch as err:
+            self._certificate_changed(err)
         except (aiohttp.ClientError, TimeoutError) as err:
             raise BalterEvo2ApiError(f"Could not reach {self._base}: {err}") from err
         # Some responses carry the cookie only in the jar (redirect chain); take
@@ -386,7 +418,18 @@ class BalterEvo2CloudClient:
     # ------------------------------------------------------------------ login
 
     async def login(self) -> None:
-        """Authenticate and establish a jsessionid session."""
+        """Authenticate and establish a jsessionid session.
+
+        After the cloud refused the login, the same password is not sent again
+        before ``login_retry_after`` has passed: the refusal is raised again
+        without contacting the cloud. Every caller that needs fresh secrets (the
+        poll, a still, a live view, an unlock) would otherwise log in on its own,
+        and repeated failures can get the account locked.
+        """
+        if self._login_refused is not None:
+            refused_at, reason = self._login_refused
+            if time.monotonic() - refused_at < self.login_retry_after:
+                raise BalterEvo2AuthError(f"{reason} (not retried yet)")
         await self._discover_userapp()
         await self._bootstrap_session()
         body = (
@@ -420,6 +463,8 @@ class BalterEvo2CloudClient:
                     raise BalterEvo2ApiError(
                         f"Login HTTP {resp.status}: {_scrub(text, 300)}"
                     )
+        except aiohttp.ServerFingerprintMismatch as err:
+            self._certificate_changed(err)
         except (aiohttp.ClientError, TimeoutError) as err:
             raise BalterEvo2ApiError(
                 f"Login could not reach {self._base}: {err}"
@@ -428,7 +473,10 @@ class BalterEvo2CloudClient:
         root = self._safe_parse_xml(text, "login")
         result = self._xml_text(root, "./header/result", "-1")
         if result != "0":
-            raise BalterEvo2AuthError(f"Login rejected by server (result={result})")
+            reason = f"Login rejected by server (result={result})"
+            self._login_refused = (time.monotonic(), reason)
+            raise BalterEvo2AuthError(reason)
+        self._login_refused = None
         self._server_session = self._xml_text(root, "./header/session/id", "")
         if not self._jsessionid:
             raise BalterEvo2ApiError(
@@ -717,7 +765,8 @@ class BalterEvo2CloudClient:
     async def async_close(self) -> None:
         """Cancel a running background refresh (called when the entry unloads).
 
-        The HTTP session is Home Assistant's shared one and is not closed here.
+        The HTTP session is not ours to close: Home Assistant detaches the
+        entry's session on unload, and the config flow detaches its own.
         """
         task = self._refresh_task
         self._refresh_task = None

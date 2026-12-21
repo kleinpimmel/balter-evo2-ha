@@ -141,50 +141,60 @@ def _host_resolver(entry: BalterEvo2ConfigEntry):
 async def async_setup_entry(hass: HomeAssistant, entry: BalterEvo2ConfigEntry) -> bool:
     """Set up Qualvision from a config entry."""
     client_id = _client_identity(hass, entry)
+    # A session of its own: the cloud login lives in a cookie that must not share
+    # Home Assistant's common cookie jar. Home Assistant detaches it when the entry
+    # unloads or fails to set up (``auto_cleanup``); closing it here would only
+    # trigger its "closes the Home Assistant aiohttp session" warning.
+    session = aiohttp_client.async_create_clientsession(hass)
     client = BalterEvo2CloudClient(
-        aiohttp_client.async_get_clientsession(hass),
+        session,
         entry.data[CONF_EMAIL],
         entry.data[CONF_PASSWORD],
         client_id=client_id,
     )
 
-    coordinator = BalterEvo2Coordinator(hass, entry, client)
-    # Gates setup: raises ConfigEntryNotReady when the cloud is unreachable and
-    # ConfigEntryAuthFailed when the credentials are rejected.
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        coordinator = BalterEvo2Coordinator(hass, entry, client)
+        # Gates setup: raises ConfigEntryNotReady when the cloud is unreachable and
+        # ConfigEntryAuthFailed when the credentials are rejected.
+        await coordinator.async_config_entry_first_refresh()
 
-    resolve_host = _host_resolver(entry)
+        resolve_host = _host_resolver(entry)
 
-    # Resolve each station's current LAN host. The door-release relays were
-    # already fetched by the coordinator's first refresh (its ``locks`` property
-    # is the single source of truth), so they are not fetched again here.
-    devices: dict[str, Device] = {}
-    for duid, state in coordinator.data.items():
-        device = state.device
-        host = resolve_host(device)
-        if host and host != device.host:
-            device = replace(device, host=host)
-        devices[duid] = device
+        # Resolve each station's current LAN host. The door-release relays were
+        # already fetched by the coordinator's first refresh (its ``locks`` property
+        # is the single source of truth), so they are not fetched again here.
+        devices: dict[str, Device] = {}
+        for duid, state in coordinator.data.items():
+            device = state.device
+            host = resolve_host(device)
+            if host and host != device.host:
+                device = replace(device, host=host)
+            devices[duid] = device
 
-    manager = StationManager(
-        hass,
-        resolve_host,
-        client_id,
-        warm_idle=float(entry.options.get(CONF_WARM_IDLE, DEFAULT_WARM_IDLE)),
-    )
+        manager = StationManager(
+            hass,
+            resolve_host,
+            client_id,
+            warm_idle=float(entry.options.get(CONF_WARM_IDLE, DEFAULT_WARM_IDLE)),
+        )
 
-    entry.runtime_data = RuntimeData(
-        client=client,
-        coordinator=coordinator,
-        manager=manager,
-        client_id=client_id,
-        devices=devices,
-        locks=coordinator.locks,
-        options=dict(entry.options),
-    )
+        entry.runtime_data = RuntimeData(
+            client=client,
+            coordinator=coordinator,
+            manager=manager,
+            client_id=client_id,
+            devices=devices,
+            locks=coordinator.locks,
+            options=dict(entry.options),
+        )
 
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        await client.async_close()
+        raise
+
     return True
 
 
@@ -193,7 +203,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: BalterEvo2ConfigEntry) 
 
     A warm station session would keep occupying the station's single slot (also
     for the doorbell and the phone app) until its hold time expires, so it is
-    released explicitly; the cloud client's aiohttp session is closed too.
+    released explicitly. The entry's own aiohttp session is detached by Home
+    Assistant once the unload succeeded.
     """
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:

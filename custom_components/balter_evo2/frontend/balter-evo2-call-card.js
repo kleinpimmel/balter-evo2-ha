@@ -7,7 +7,7 @@
  *
  * Plain HTMLElement + shadow DOM, no imports, no build step. Spec: PRODUCT.md / DESIGN.md.
  */
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.0.1";
 const WS = {
   start: "balter_evo2/call/start",
   heartbeat: "balter_evo2/call/heartbeat",
@@ -1268,12 +1268,17 @@ ha-icon{--mdc-icon-size:24px;display:inline-flex;flex:none}
 .panel[data-phase=ended] .only-notended,.panel[data-phase=incoming] .only-notended{display:none!important}
 @media (max-height:700px) and (orientation:portrait){.panel.talking .meter.in{display:none}}
 @media (max-width:359px){.round{width:64px;height:64px}.door{height:56px}.controls,.middle,.topbar{padding-left:16px;padding-right:16px}}
-@media (orientation:landscape) and (max-height:500px){
+/* Side by side in every touch landscape, not only phones: a 16:9 video at full width leaves no room for the
+   controls on a 16:10 or 4:3 screen (Echo Show 8 at ~960x600 CSS px: topbar + video = 596 px, the controls were
+   below the screen). Phones (max-height 500 px) additionally drop the secondary texts. */
+@media (orientation:landscape) and (max-height:500px),(orientation:landscape) and (pointer:coarse) and (max-width:1366px){
   .panel{display:grid;grid-template-columns:auto minmax(280px,1fr);grid-template-rows:auto 1fr auto}
   .video{grid-column:1;grid-row:1/4;align-self:center;width:min(62vw,calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom))*16/9))}
   .topbar,.band{grid-column:2;grid-row:1}
   .middle{grid-column:2;grid-row:2}
   .controls{grid-column:2;grid-row:3;gap:12px}
+}
+@media (orientation:landscape) and (max-height:500px){
   .round{width:64px;height:64px}.door{height:56px}
   .middle .sub,.middle .meters,.middle .note{display:none}
 }

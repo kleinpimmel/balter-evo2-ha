@@ -168,6 +168,23 @@ CREDENTIAL_REFRESH_WAIT = 1.5
 # Coordinator poll interval for the cloud device list (seconds).
 UPDATE_INTERVAL = 15 * 60
 
+# How long the cloud may refuse the stored login before Home Assistant asks for the
+# password (seconds). One refusal does not prove the password wrong: the cloud has
+# been seen to refuse a valid login once and take it again hours later. Until then
+# the station keeps working with the cached secrets (they rotate weekly).
+LOGIN_REJECTION_GRACE = 3600.0
+
+# After a refused login the client does not try again before this many seconds,
+# however often the camera or a lock asks for fresh secrets: a login is attempted
+# at most once per poll. Slightly shorter than the poll interval so every poll
+# still tries.
+LOGIN_RETRY_AFTER = UPDATE_INTERVAL - 60.0
+
+# Once the password has been asked for, the stored one is tried only hourly, so a
+# changed password does not hammer the account with logins until it is entered.
+REAUTH_POLL_INTERVAL = 3600
+REAUTH_LOGIN_RETRY_AFTER = REAUTH_POLL_INTERVAL - 60.0
+
 # --- Cloud client identity ----------------------------------------------------------
 
 # Fixed client identity constants captured from the real app's login request. They
@@ -191,6 +208,19 @@ BASE_PATH = "/auth/user"
 
 # The real app presents an OkHttp User-Agent; sent for parity.
 USER_AGENT = "okhttp/4.9.0"
+
+# SHA-256 of the DER leaf certificate every vendor cloud host serves (global, r1-1,
+# r1-2). It comes from a private CA (O=QUALVISION) and has no common name or
+# subjectAltName, so CA and hostname verification cannot succeed. Pinning the exact
+# leaf is stricter than CA verification: only this one certificate is accepted.
+# The certificate is valid from 2017-12-11 to 2037-12-06; the CA certificate is not
+# served, so there is nothing else to pin.
+CLOUD_CERT_FINGERPRINT = bytes.fromhex(
+    "E7167BE07FC554614CE611B1BE054C29CFC39926695D6A6717C9E631DC83276A"
+)
+
+# Entry title when the station has no name of its own.
+DEFAULT_TITLE = "Balter EVO 2"
 
 # Manufacturer string shown in the device registry.
 MANUFACTURER = "Qualvision (Balter/Quvii/Homaxi)"

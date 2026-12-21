@@ -35,6 +35,7 @@ from .const import (
     CONF_WARM_IDLE,
     DEFAULT_SNAPSHOT_TTL,
     DEFAULT_STREAM_DURATION,
+    DEFAULT_TITLE,
     DEFAULT_WARM_IDLE,
     DOMAIN,
     LOGIN_TIMEOUT,
@@ -45,14 +46,18 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+PASSWORD_SELECTOR = selector.TextSelector(
+    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+)
+
 STEP_USER_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_EMAIL): str,
-        vol.Required(CONF_PASSWORD): str,
+        vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
     }
 )
 
-STEP_REAUTH_SCHEMA = vol.Schema({vol.Required(CONF_PASSWORD): str})
+STEP_REAUTH_SCHEMA = vol.Schema({vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR})
 
 
 def _check_lan_reachable(host: str, port: int = STATION_PORT) -> bool:
@@ -88,8 +93,14 @@ class BalterEvo2ConfigFlow(ConfigFlow, domain=DOMAIN):
 
         Returns ``(error_key, devices)``; ``error_key`` is None on success.
         """
+        # A session of its own for this attempt: the login is a cookie, which
+        # must not land in Home Assistant's shared jar. A flow has no config entry
+        # to clean it up, so it is detached here once the attempt is over.
+        session = aiohttp_client.async_create_clientsession(
+            self.hass, auto_cleanup=False
+        )
         client = BalterEvo2CloudClient(
-            aiohttp_client.async_get_clientsession(self.hass),
+            session,
             email,
             password,
             client_id=client_id,
@@ -104,6 +115,7 @@ class BalterEvo2ConfigFlow(ConfigFlow, domain=DOMAIN):
             return "cannot_connect", []
         finally:
             await client.async_close()
+            session.detach()
         return None, devices
 
     # ------------------------------------------------------------ user step
@@ -152,9 +164,10 @@ class BalterEvo2ConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 duid = user_input["device"]
                 device = next((d for d in self._devices if d.get("duid") == duid), None)
-                title = device.get("name") if device else self._login[CONF_EMAIL]
+                title = device.get("name") if device else None
+                # Never the account e-mail: the title is shown and exported.
                 return self.async_create_entry(
-                    title=title or self._login[CONF_EMAIL],
+                    title=title or DEFAULT_TITLE,
                     data=self._login,
                     options={CONF_HOST: host},
                 )
@@ -289,12 +302,16 @@ class BalterEvo2OptionsFlow(OptionsFlow):
             return self.async_create_entry(title="", data=options)
 
         current = self.config_entry.options
+        # The PIN is suggested, not a default: an emptied PIN must come back empty
+        # (it means "use the station's code from the cloud"); a default would put
+        # the stored one back in. The host keeps its default: an empty host is
+        # never valid, so an emptied field falls back to the stored address.
         schema = vol.Schema(
             {
                 vol.Optional(
                     CONF_DOOR_PIN,
-                    default=current.get(CONF_DOOR_PIN, ""),
-                ): str,
+                    description={"suggested_value": current.get(CONF_DOOR_PIN, "")},
+                ): PASSWORD_SELECTOR,
                 vol.Optional(
                     CONF_HOST,
                     default=current.get(CONF_HOST, ""),

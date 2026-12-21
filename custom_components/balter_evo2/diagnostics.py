@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
-from homeassistant.components.diagnostics import async_redact_data
+from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntry
@@ -94,7 +94,8 @@ async def async_get_config_entry_diagnostics(
     coordinator = data.coordinator
     return {
         "entry": {
-            "title": entry.title,
+            # May be the account e-mail on entries made before 1.3.4.
+            "title": REDACTED,
             "version": entry.version,
             "data": async_redact_data(dict(entry.data), TO_REDACT),
             "options": async_redact_data(dict(entry.options), TO_REDACT),

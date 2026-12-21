@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.3.4 (2026-12-21)
+
+### Fixed
+
+- **A refused cloud login no longer takes the station down.** The cloud can refuse a valid login once and take it
+  again later. The integration used to answer with a reauth, after which Home Assistant polls no more, so the camera
+  and the locks stayed unavailable until the entry was reloaded by hand. A refusal is now handled like an outage: the
+  entities stay available on the cached secrets, polling goes on, and the password is asked for only when the refusal
+  lasts an hour (the request is withdrawn when the cloud takes the login again). From then on the stored password is
+  tried only hourly, and a refused login is never repeated before the next poll, however often the camera or a lock
+  needs fresh secrets. A refusal while the entry sets up still asks for the password at once: there are no cached
+  secrets yet. The cloud's answer code is logged. A refused lock list falls back to the default opener instead of a
+  reauth.
+- **The call screen on a landscape tablet shows its controls.** On a touch screen in landscape taller than a phone
+  (about 960×600 CSS px, e.g. an Echo Show 8) the video took the full width and pushed Open door, Mic and Hang up
+  below the screen. Every touch landscape now puts the video on the left and the controls on the right, as phones in
+  landscape already did (card 1.0.1).
+
+### Security
+
+- **The vendor cloud's certificate is pinned.** TLS verification toward the Qualvision cloud was switched off. The
+  cloud serves a certificate from a private CA with no hostname, which normal verification cannot accept, so every
+  request now requires that exact certificate (SHA-256 fingerprint, valid until 2037) instead. If the vendor ever
+  replaces it, the integration reports a connection error and logs an error that the certificate changed; it is not
+  treated as a wrong password.
+- **The cloud login has its own HTTP session.** It no longer shares Home Assistant's cookie jar. The session belongs
+  to the config entry, and Home Assistant releases it when the entry unloads or fails to set up; each config-flow
+  attempt uses one of its own and releases it afterwards.
+- **Password and door PIN fields are masked** in the setup, reauthentication and options forms.
+- **The account e-mail is no longer the entry title** when the station has no name (it is now "Balter EVO 2"), and
+  the title is redacted in diagnostics and kept out of the integration's own log lines. Existing entries keep their
+  title.
+
 ## 1.3.3 (2026-11-30)
 
 ### Added

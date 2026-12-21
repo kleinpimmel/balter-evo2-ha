@@ -207,6 +207,14 @@ directory and restart Home Assistant, then continue from step 4 above.
 
 - **Give the station a DHCP reservation** in your router. The integration connects by the
   address you enter; if it changes, use *Reconfigure* on the entry.
+- **When the cloud is down or refuses the login,** the station keeps working on the secrets it
+  fetched last (they rotate about weekly). Home Assistant asks for the password again only when
+  the cloud has refused the login for an hour, tries the stored one hourly from then on, and
+  withdraws the request once the cloud takes it again. A refusal while Home Assistant starts asks
+  at once, as there are no fetched secrets yet.
+- **Cloud certificate:** the vendor cloud uses a certificate from a private CA without a hostname, so
+  the integration pins that exact certificate rather than trusting public CAs. If the vendor replaces it,
+  setup and polling fail with a connection error until the integration is updated.
 - **Direct TCP, not UDP:** the station's UDP/P2P transport used by earlier community integrations
   proved unreliable, so this integration speaks the application protocol directly over TCP.
 - The station has a single session slot and needs about a second between two sessions;
