@@ -6,3 +6,6 @@ ha-ffmpeg
 ruff
 # homeassistant.components.camera imports turbojpeg at module load.
 PyTurboJPEG
+# pytest-homeassistant-custom-component 0.13.375 patches habluetooth.util.recover_adapter,
+# which habluetooth 10 removed. Lift once a newer test package handles it.
+habluetooth<10
